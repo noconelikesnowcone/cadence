@@ -1,5 +1,19 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import test from "node:test"
 import vm from "node:vm"
 
@@ -645,4 +659,117 @@ test("plate memory keeps the newest meals and drops a bad note", () => {
   }), start)
   assert.equal(parsed.plates.some((plate) => plate.note === "rice"), true)
   assert.equal(parsed.plates.every((plate) => plate.note.length <= 80), true)
+})
+
+function runPrepare(model, dir, file, legacy) {
+  const argv = Array.from(model.prepareStateCommand(dir, file, legacy))
+  execFileSync(argv[0], argv.slice(1), { stdio: "pipe" })
+}
+
+test("store preparation claims once and records ready or failed", () => {
+  const model = load()
+  assert.equal(model.isStoreReady(), false)
+  assert.equal(model.isStoreFailed(), false)
+  assert.equal(model.claimStorePrepare(), true)
+  assert.equal(model.claimStorePrepare(), false)
+  model.releaseStorePrepare()
+  assert.equal(model.claimStorePrepare(), true)
+  model.markStoreReady(true)
+  assert.equal(model.isStoreReady(), true)
+  assert.equal(model.isStoreFailed(), false)
+  assert.equal(model.claimStorePrepare(), false)
+
+  const failed = load()
+  assert.equal(failed.claimStorePrepare(), true)
+  failed.markStoreReady(false)
+  assert.equal(failed.isStoreReady(), false)
+  assert.equal(failed.isStoreFailed(), true)
+})
+
+test("state preparation creates a 0700 parent and 0600 file under a 022 umask", () => {
+  const model = load()
+  const root = mkdtempSync(join(tmpdir(), "cadence-test-"))
+  const prevMask = process.umask(0o022)
+  try {
+    const dir = join(root, "omarchy", "giaodn.cadence")
+    const file = join(dir, "state.json")
+    const legacy = join(root, "omarchy", "giaodn.cadence.json")
+
+    runPrepare(model, dir, file, legacy)
+    assert.equal(statSync(dir).mode & 0o777, 0o700)
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+    assert.equal(readFileSync(file, "utf8"), "")
+
+    chmodSync(dir, 0o755)
+    chmodSync(file, 0o644)
+    writeFileSync(file, '{"version":1}\n')
+    runPrepare(model, dir, file, legacy)
+    assert.equal(statSync(dir).mode & 0o777, 0o700)
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+    assert.equal(readFileSync(file, "utf8"), '{"version":1}\n')
+  } finally {
+    process.umask(prevMask)
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("state preparation migrates a legacy 0644 file into 0700/0600 and removes it", () => {
+  const model = load()
+  const root = mkdtempSync(join(tmpdir(), "cadence-test-"))
+  const prevMask = process.umask(0o022)
+  try {
+    const omarchy = join(root, "omarchy")
+    mkdirSync(omarchy, { mode: 0o755 })
+    const legacy = join(omarchy, "giaodn.cadence.json")
+    const payload = '{"version":1,"drinkNote":"water"}\n'
+    writeFileSync(legacy, payload, { mode: 0o644 })
+    chmodSync(legacy, 0o644)
+
+    const dir = join(omarchy, "giaodn.cadence")
+    const file = join(dir, "state.json")
+    runPrepare(model, dir, file, legacy)
+
+    assert.equal(statSync(dir).mode & 0o777, 0o700)
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+    assert.equal(readFileSync(file, "utf8"), payload)
+    assert.equal(existsSync(legacy), false)
+  } finally {
+    process.umask(prevMask)
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("state preparation refuses symlinked directories and replaces symlinked files", () => {
+  const model = load()
+  const root = mkdtempSync(join(tmpdir(), "cadence-test-"))
+  try {
+    const decoyDir = join(root, "decoy-dir")
+    mkdirSync(decoyDir, { mode: 0o755 })
+    const linkedDir = join(root, "linked-dir")
+    symlinkSync(decoyDir, linkedDir)
+    assert.throws(() => runPrepare(model, linkedDir, join(linkedDir, "state.json"), ""))
+    assert.equal(statSync(decoyDir).mode & 0o777, 0o755)
+
+    const dir = join(root, "private-dir")
+    mkdirSync(dir, { mode: 0o700 })
+    const secretTarget = join(root, "target.txt")
+    writeFileSync(secretTarget, "untouched", { mode: 0o644 })
+    const file = join(dir, "state.json")
+    symlinkSync(secretTarget, file)
+    const legacyLink = join(root, "legacy-link.json")
+    symlinkSync(secretTarget, legacyLink)
+
+    runPrepare(model, dir, file, legacyLink)
+    assert.equal(lstatSync(file).isSymbolicLink(), false)
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+    assert.equal(readFileSync(file, "utf8"), "")
+    assert.equal(readFileSync(secretTarget, "utf8"), "untouched")
+    assert.equal(statSync(secretTarget).mode & 0o777, 0o644)
+
+    const badFileDir = join(root, "bad-file-dir")
+    mkdirSync(join(badFileDir, "state.json"), { recursive: true })
+    assert.throws(() => runPrepare(model, badFileDir, join(badFileDir, "state.json"), ""))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

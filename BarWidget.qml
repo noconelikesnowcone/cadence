@@ -14,6 +14,9 @@ BarWidget {
   moduleName: "giaodn.cadence"
 
   property double now: Date.now()
+  property bool storeReady: Model.isStoreReady()
+  property bool stateLoaded: false
+  property bool destroying: false
   // Replaced as a whole on each refresh. Bindings see that. Fields inside
   // the previous object would not notify, because the session lives in JS.
   property var view: ({
@@ -48,19 +51,18 @@ BarWidget {
     canUndo: false
   })
 
-  readonly property string statePath: {
-    var home = Quickshell.env("HOME")
+  readonly property string stateBase: {
     var stateHome = Quickshell.env("XDG_STATE_HOME")
-    var base = stateHome && stateHome.length > 0 ? stateHome : (home + "/.local/state")
-    return base + "/omarchy/giaodn.cadence.json"
+    if (stateHome && stateHome.length > 0) return stateHome
+    var home = Quickshell.env("HOME")
+    return home && home.length > 0 ? (home + "/.local/state") : ""
   }
 
-  readonly property string quietPath: {
-    var home = Quickshell.env("HOME")
-    var stateHome = Quickshell.env("XDG_STATE_HOME")
-    var base = stateHome && stateHome.length > 0 ? stateHome : (home + "/.local/state")
-    return base + "/omarchy/notifications/quiet.json"
-  }
+  readonly property string stateDir: stateBase ? (stateBase + "/omarchy/giaodn.cadence") : ""
+  readonly property string statePath: stateDir ? (stateDir + "/state.json") : ""
+  readonly property string legacyStatePath: stateBase ? (stateBase + "/omarchy/giaodn.cadence.json") : ""
+
+  readonly property string quietPath: stateBase ? (stateBase + "/omarchy/notifications/quiet.json") : ""
 
   readonly property string bellPath: fileUrlPath(Qt.resolvedUrl("bell.wav"))
   readonly property string windPath: fileUrlPath(Qt.resolvedUrl("winddown.wav"))
@@ -194,6 +196,7 @@ BarWidget {
   }
 
   function refresh() {
+    if (!Model.isHydrated()) return
     var t = Date.now()
     now = t
     var quiet = Model.isAsleep(t)
@@ -244,10 +247,53 @@ BarWidget {
   }
 
   function saveState() {
+    if (!storeReady || !stateLoaded || !Model.isHydrated()) return
     if (!Model.consumeDirty()) return
     var next = Model.serialize()
     if (stateFile.text() === next) return
     stateFile.setText(next)
+  }
+
+  function hydrateFromFile(raw) {
+    stateLoaded = true
+    if (!Model.isHydrated()) {
+      Model.hydrate(raw, Date.now())
+      Model.applySettings(currentSettings())
+      broadcast("refresh")
+      return
+    }
+    refresh()
+  }
+
+  function syncStoreReady() {
+    storeReady = Model.isStoreReady()
+    if (Model.isStoreFailed() && !Model.isHydrated()) {
+      Model.hydrate("", Date.now())
+      Model.applySettings(currentSettings())
+      broadcast("refresh")
+    }
+  }
+
+  function startStore() {
+    if (destroying) return
+    if (Model.isStoreReady()) {
+      storeReady = true
+      if (Model.isHydrated()) {
+        Model.applySettings(currentSettings())
+        refresh()
+      }
+      return
+    }
+    if (Model.isStoreFailed()) {
+      syncStoreReady()
+      return
+    }
+    if (!stateDir || !statePath) {
+      Model.markStoreReady(false)
+      broadcast("syncStoreReady")
+      return
+    }
+    if (Model.claimStorePrepare()) storePrepare.running = true
   }
 
   function currentSettings() {
@@ -340,18 +386,21 @@ BarWidget {
   }
 
   function logDrink(note) {
+    if (!Model.isHydrated()) return false
     var ok = Model.log("drink", note, Date.now())
     if (ok) broadcast("refresh")
     return ok
   }
 
   function logFood(note) {
+    if (!Model.isHydrated()) return false
     var ok = Model.log("food", note, Date.now())
     if (ok) broadcast("refresh")
     return ok
   }
 
   function undoLast() {
+    if (!Model.isHydrated()) return false
     if (!Model.undo()) return false
     broadcast("refresh")
     return true
@@ -381,18 +430,21 @@ BarWidget {
   }
 
   function acknowledgeWindDown() {
+    if (!Model.isHydrated()) return false
     if (!Model.acknowledgeWindDown(Date.now())) return false
     broadcast("refresh")
     return true
   }
 
   function goodNight() {
+    if (!Model.isHydrated()) return false
     if (!Model.goodNight(Date.now())) return false
     broadcast("refresh")
     return true
   }
 
   function stayUp() {
+    if (!Model.isHydrated()) return false
     if (!Model.stayUp(Date.now())) return false
     broadcast("refresh")
     return true
@@ -431,10 +483,15 @@ BarWidget {
     broadcast("refresh")
   }
 
-  Component.onCompleted: {
-    Model.hydrate(stateFile.text(), Date.now())
-    Model.applySettings(currentSettings())
-    refresh()
+  Component.onCompleted: startStore()
+
+  Component.onDestruction: {
+    destroying = true
+    if (storePrepare.running) {
+      Model.releaseStorePrepare()
+      broadcast("startStore")
+    }
+    saveState()
   }
 
   implicitWidth: button.implicitWidth
@@ -445,12 +502,25 @@ BarWidget {
     directory: Qt.resolvedUrl("i18n")
   }
 
+  // The private 0700 directory and 0600 file exist before anything reads or
+  // writes here; atomicWrites keeps the 0600 mode on every replacement.
   FileView {
     id: stateFile
-    path: root.statePath
+    path: root.storeReady ? root.statePath : ""
+    atomicWrites: true
     watchChanges: false
     printErrors: false
-    blockLoading: true
+    onLoaded: if (root.storeReady) root.hydrateFromFile(text())
+    onLoadFailed: if (root.storeReady) root.hydrateFromFile("")
+  }
+
+  Process {
+    id: storePrepare
+    command: Model.prepareStateCommand(root.stateDir, root.statePath, root.legacyStatePath)
+    onExited: function(code) {
+      Model.markStoreReady(code === 0)
+      root.broadcast("syncStoreReady")
+    }
   }
 
   FileView {

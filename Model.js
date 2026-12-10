@@ -68,6 +68,7 @@ var GAP_MS = 8 * 60 * 60 * 1000
 var session = null
 var hydrated = false
 var dirty = false
+var storeState = "idle"
 
 function clampInt(value, min, max, fallback) {
   var n = Math.round(Number(value))
@@ -135,6 +136,61 @@ function ensure() {
 
 function isHydrated() {
   return hydrated
+}
+
+function claimStorePrepare() {
+  if (storeState !== "idle") return false
+  storeState = "preparing"
+  return true
+}
+
+function releaseStorePrepare() {
+  if (storeState === "preparing") storeState = "idle"
+}
+
+function markStoreReady(ok) {
+  storeState = ok === true ? "ready" : "failed"
+}
+
+function isStoreReady() {
+  return storeState === "ready"
+}
+
+function isStoreFailed() {
+  return storeState === "failed"
+}
+
+// Create the private 0700 state directory and 0600 state file before FileView
+// reads or writes personal meal and sleep history, migrating any legacy file.
+function prepareStateCommand(dir, file, legacy) {
+  return [
+    "bash",
+    "-c",
+    "umask 077\n" +
+    "dir=$1; file=$2; legacy=$3\n" +
+    "[[ -n $dir && -n $file ]] || exit 1\n" +
+    "if [[ -L $dir ]]; then exit 1; fi\n" +
+    "mkdir -p -- \"$dir\" && chmod 700 -- \"$dir\" || exit 1\n" +
+    "if [[ -L $file ]]; then rm -f -- \"$file\" || exit 1; fi\n" +
+    "if [[ -e $file && ! -f $file ]]; then exit 1; fi\n" +
+    "if [[ -f $file ]]; then\n" +
+    "  chmod 600 -- \"$file\" || exit 1\n" +
+    "elif [[ -n $legacy && -f $legacy && ! -L $legacy ]]; then\n" +
+    "  tmp=$(mktemp -- \"$dir/.state.XXXXXX\") || exit 1\n" +
+    "  if cat -- \"$legacy\" >\"$tmp\" && chmod 600 -- \"$tmp\" && mv -f -- \"$tmp\" \"$file\"; then\n" +
+    "    rm -f -- \"$legacy\" || true\n" +
+    "  else\n" +
+    "    rm -f -- \"$tmp\"\n" +
+    "    exit 1\n" +
+    "  fi\n" +
+    "else\n" +
+    "  : >\"$file\" && chmod 600 -- \"$file\" || exit 1\n" +
+    "fi\n",
+    "cadence-state-init",
+    String(dir || ""),
+    String(file || ""),
+    String(legacy || "")
+  ]
 }
 
 function setting(key) {
@@ -834,6 +890,7 @@ if (typeof module !== "undefined") {
     acknowledgeWindDown: acknowledgeWindDown,
     applySettings: applySettings,
     canNudge: canNudge,
+    claimStorePrepare: claimStorePrepare,
     clockOf: clockOf,
     clockParts: clockParts,
     consumeDirty: consumeDirty,
@@ -843,14 +900,19 @@ if (typeof module !== "undefined") {
     hydrate: hydrate,
     isAsleep: isAsleep,
     isHydrated: isHydrated,
+    isStoreFailed: isStoreFailed,
+    isStoreReady: isStoreReady,
     log: log,
+    markStoreReady: markStoreReady,
     missingKey: missingKey,
     notificationCopy: notificationCopy,
     nudgeKey: nudgeKey,
     parseState: parseState,
+    plain: plain,
+    prepareStateCommand: prepareStateCommand,
     readDrink: readDrink,
     readFood: readFood,
-    plain: plain,
+    releaseStorePrepare: releaseStorePrepare,
     serialize: serialize,
     setting: setting,
     signalFresh: signalFresh,
