@@ -22,6 +22,7 @@ Item {
   function focusField() { field.forceActiveFocus() }
   function blur() { field.focus = false }
   function clear() { field.text = "" }
+  function text() { return field.text }
 
   implicitHeight: row.implicitHeight
   width: parent ? parent.width : implicitWidth
