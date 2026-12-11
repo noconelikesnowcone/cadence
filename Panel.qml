@@ -221,6 +221,20 @@ Panel {
         keyCatcher.forceActiveFocus()
       }
 
+      // Return in either field logs both notes. An empty field is left alone.
+      function logBoth() {
+        var drink = drinkRow.text()
+        var food = foodRow.text()
+        var loggedDrink = !!(root.host && drink && root.host.logDrink(drink))
+        var loggedFood = !!(root.host && food && root.host.logFood(food))
+        if (loggedDrink) drinkRow.clear()
+        if (loggedFood) foodRow.clear()
+        if (!loggedDrink && !loggedFood) return
+        drinkRow.blur()
+        foodRow.blur()
+        keyCatcher.forceActiveFocus()
+      }
+
       Connections {
         target: root
         function onDismissEditors() {
@@ -321,7 +335,7 @@ Panel {
               onCancelled: keyCatcher.forceActiveFocus()
               onSubmit: function(text) {
                 root.cursorRow = 0
-                keyCatcher.finishLog(drinkRow, root.host && root.host.logDrink(text))
+                keyCatcher.logBoth()
               }
             }
 
@@ -414,7 +428,7 @@ Panel {
               onCancelled: keyCatcher.forceActiveFocus()
               onSubmit: function(text) {
                 root.cursorRow = 1
-                keyCatcher.finishLog(foodRow, root.host && root.host.logFood(text))
+                keyCatcher.logBoth()
               }
             }
 
